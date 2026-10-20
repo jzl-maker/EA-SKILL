@@ -1,6 +1,6 @@
 ---
 name: ea-skill
-description: 嵌入式 AI 开发管家（EA-SKILL）— 面向单片机/嵌入式工程（Keil/CubeMX/ESP-IDF/PlatformIO/Arduino）的需求澄清与方案确认、新功能开发、单元测试、板级工装测试、编译烧录、J-Link 调试与验证。当用户要对嵌入式新老项目开发新功能、加外设、改业务逻辑、排查硬件 bug、验证固件、生成测试用例，或需求描述不清晰需要讨论确认方案、需要读取 PDF/Word/Excel 文档（芯片手册/需求规格/引脚表）时使用；对话提到 编译/烧录/串口/RTT/断点/内存监视/需求分析/文档识别 等嵌入式关键词时按需加载。
+description: 嵌入式 AI 开发管家，支持 Keil/CubeMX 与 ESP32 的 ESP-IDF/PlatformIO/Arduino 工程。当用户要求嵌入式功能开发、外设接入、编译烧录、串口/JTAG/RTT 调试、固件验证、测试生成或芯片文档解析时使用。
 version: 1.2.0
 ---
 
@@ -91,8 +91,16 @@ py D:/tools/EA-SKILL/tools/shared/detect_tools.py --detect
 2. **老工程默认增量修改**：禁止整文件重写、禁止全盘重写工程；单文件改动 ≥30% 或触碰核心逻辑 → 先给 diff 计划，用户确认。
 3. **所有修改给出 diff**：先用 [git_state.py](tools/shared/git_state.py) 判断 `git diff` 是否真的可用（仓库无提交、或仓库根是工程的父目录时它会**静默返回空**，空 diff 会被误当成"没改动"）；不可用则用 [project_guard.py](tools/shared/project_guard.py) `--check --diff` 基线比对。
 4. **先读 context 再动手**：`new`/`debug`/`verify`/`record` 执行前先读 `<STATE_DIR>/context.md`。
-5. **GBK 编码**：Keil 工程 `.c`/`.h` 为 GB2312 编码，读取按 `encoding="gbk"`，修改用字节级操作，禁止 UTF-8 编辑器直接改中文（会整文件乱码）。
+5. **保持源文件编码**：先检测工程实际编码；已有 GB2312/GBK 的 Keil 源文件禁止直接转成 UTF-8。ESP32 新文件默认 UTF-8，不套用 Keil 编码规则。
 6. **Git push 禁止**：AI 只提议 commit，`git push` 必须用户手动执行。
+
+## ESP32 平台路由
+
+- 用户提到 ESP32/Espressif，或工程包含 ESP-IDF、`platformio.ini` 的 espressif32 平台、ESP32 Arduino 配置时，先读取 [ESP32 适配流程](workflows/esp32.md)，再读取对应命令文档。
+- `setup/init/si/new/build/flash/serial/debug/size/map/verify` 均按该流程的平台分支执行；其规则覆盖下文及命令文档中的 Keil、ARM、SWD、J-Link 默认值，保留其他项目管理流程。
+- 沿用现有框架和 SDK 版本。ESP32 编译使用 `idf.py`、`pio` 或 `arduino-cli`；烧录沿用框架地址配置，调试优先串口日志与匹配 ELF，JTAG 可选。
+- ESP32 项目无需 Keil 或 J-Link；不运行 ARM 专用烧录/调试脚本，不将 GCC MAP 交给 Keil 解析器。
+- 分区、SDK 配置、启动/链接及安全配置列入保护区；不自动擦除 Flash/NVS 或修改 eFuse。
 
 ## 状态目录布局
 

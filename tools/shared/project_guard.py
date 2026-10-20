@@ -23,6 +23,7 @@ import argparse
 import difflib
 import hashlib
 import io
+import json
 import shutil
 import sys
 from datetime import datetime
@@ -53,9 +54,18 @@ PROTECTED_GLOBS = (
     "**/system_*.c",
     "**/vector*.c",
     "**/vectors*.s",
+    "**/sdkconfig",
+    "**/sdkconfig.defaults*",
+    "**/partitions*.csv",
+    "**/platformio.ini",
 )
 # 关键源文件基线（可配置：/ea setup 后按 context 扩展）
-KEY_GLOBS = ("**/*.c", "**/*.h")
+KEY_GLOBS = (
+    "**/*.c", "**/*.h", "**/*.cpp", "**/*.cc", "**/*.cxx",
+    "**/*.hpp", "**/*.ino", "**/CMakeLists.txt", "**/*.cmake",
+    "**/idf_component.yml", "**/dependencies.lock",
+)
+EXCLUDED_DIRS = {".ea", ".em", ".git", "build", ".pio", "managed_components", ".venv", "venv"}
 
 # 基线内容副本目录（相对 <STATE_DIR>）
 BASELINE_DIR = "baseline"
@@ -84,12 +94,36 @@ def _sha256(path: Path) -> str | None:
         return None
 
 
+def _project_config(state: Path) -> dict:
+    path = state / "project.json"
+    if not path.is_file():
+        return {}
+    config = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(config, dict):
+        raise ValueError(f"Invalid project configuration: {path}")
+    return config
+
+
+def _protected_patterns(state: Path) -> tuple[str, ...]:
+    files = _project_config(state).get("protected_files", [])
+    if not isinstance(files, list) or any(not isinstance(rel, str) for rel in files):
+        raise ValueError("protected_files must be a list of relative paths")
+    if any(Path(rel).is_absolute() or ".." in Path(rel).parts for rel in files):
+        raise ValueError("protected_files must stay inside the project")
+    return (*PROTECTED_GLOBS, *(rel.replace("\\", "/") for rel in files))
+
+
 def snapshot(cwd: Path, state: Path) -> dict[str, str]:
     """扫描受保护 + 关键文件，返回 {相对路径: sha256}。"""
     base: dict[str, str] = {}
-    for pat in (*PROTECTED_GLOBS, *KEY_GLOBS):
+    config = _project_config(state)
+    build_dir = config.get("toolchain", {}).get("build_dir")
+    excluded_build = (cwd / build_dir).resolve() if build_dir else None
+    for pat in (*_protected_patterns(state), *KEY_GLOBS):
         for p in cwd.glob(pat):
-            if ".ea" in p.parts or ".em" in p.parts:
+            if not p.is_file() or EXCLUDED_DIRS.intersection(p.relative_to(cwd).parts):
+                continue
+            if excluded_build and (p.resolve() == excluded_build or excluded_build in p.resolve().parents):
                 continue
             h = _sha256(p)
             if h:
@@ -143,6 +177,7 @@ def check(cwd: Path, state: Path) -> tuple[list[str], list[str], dict[str, str]]
     changed_protected: list[str] = []
     changed_key: list[str] = []
     removed: dict[str, str] = {}
+    protected_patterns = _protected_patterns(state)
 
     all_paths = set(baseline) | set(current)
     for rel in sorted(all_paths):
@@ -154,7 +189,7 @@ def check(cwd: Path, state: Path) -> tuple[list[str], list[str], dict[str, str]]
             removed[rel] = old
             continue
         if old != new:
-            target = changed_protected if _is_protected(rel) else changed_key
+            target = changed_protected if _is_protected(rel, protected_patterns) else changed_key
             target.append(rel)
     return changed_protected, changed_key, removed
 
@@ -230,9 +265,9 @@ def make_diff(cwd: Path, state: Path, rel: str, limit: int = MAX_DIFF_LINES) -> 
     return lines
 
 
-def _is_protected(rel: str) -> bool:
+def _is_protected(rel: str, patterns: tuple[str, ...] = PROTECTED_GLOBS) -> bool:
     p = Path(rel)
-    for pat in PROTECTED_GLOBS:
+    for pat in patterns:
         # match 对顶层文件的 `**/` 前缀模式不命中，需剥掉前缀再试
         if p.match(pat):
             return True
@@ -339,7 +374,10 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"\nℹ️  关键文件改动了 {len(key)} 个，加 --diff 可看具体 diff")
 
-        unapproved = [r for r in prot if r not in approved]
+        protected_changes = prot + [
+            r for r in removed if _is_protected(r, _protected_patterns(state))
+        ]
+        unapproved = [r for r in protected_changes if r not in approved]
         if unapproved:
             print(f"\n⛔ {len(unapproved)} 个保护区文件改动未审批 → verify 阻塞")
             return 2

@@ -1,5 +1,9 @@
 # 命令: /ea build (编译)
 
+## ESP32 分支
+
+ESP32 工程先读取 [ESP32 适配流程](../workflows/esp32.md)，按框架执行 `idf.py build`、`pio run -e <env>` 或 Arduino CLI 编译。只编译，不自动烧录；以下 Keil 流程仅用于 Keil 工程。
+
 ## 功能
 调用 Keil UV4 编译工程固件
 

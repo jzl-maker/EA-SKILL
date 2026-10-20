@@ -1,5 +1,9 @@
 # 命令: /ea flash (烧录)
 
+## ESP32 分支
+
+ESP32 工程先读取 [ESP32 适配流程](../workflows/esp32.md)，使用框架的 flash/upload 与生成的地址配置。以下 ARM OpenOCD/J-Link 通道及默认地址不适用。
+
 ## 功能
 烧录固件到 MCU。**两条通道**：
 

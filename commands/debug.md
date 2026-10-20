@@ -1,5 +1,9 @@
 # 命令: /ea debug (调试)
 
+## ESP32 分支
+
+ESP32 工程先读取 [ESP32 适配流程](../workflows/esp32.md)，优先串口 panic/backtrace 与匹配 ELF，按需使用 Espressif OpenOCD/GDB。以下 ARM 寄存器、Thumb、SWD、RTT 与工具默认值不适用。
+
 ## 功能
 自主调试五件套，用于「代码跑哪了 / 变量值对不对 / 日志说了什么 / 根因是什么」。**双后端**：`--backend jlink`（默认）或 `--backend openocd`（ST-Link/DAP 用，**无停机监控**）。
 

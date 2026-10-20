@@ -1,5 +1,9 @@
 # 命令: /ea setup (环境/工具初始化)
 
+## ESP32 分支
+
+ESP32 工程先读取 [ESP32 适配流程](../workflows/esp32.md)，仅检查当前框架需要的 SDK、Python、下载和串口工具。Keil/J-Link 不必安装；JTAG 按需使用 Espressif OpenOCD，不自动下载下文的通用 xpack 版本。
+
 ## 功能
 初始化 EA-SKILL 开发环境，一次配置长期有效：
 1. 更新 Claude 权限配置（允许脚本执行 / 状态文件编辑，禁止危险操作）

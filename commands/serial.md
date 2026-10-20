@@ -1,5 +1,9 @@
 # 命令: /ea serial (串口监控)
 
+## ESP32 分支
+
+ESP32 工程先读取 [ESP32 适配流程](../workflows/esp32.md)，优先使用框架 monitor；使用本 CLI 时不传 ARM OpenOCD 自动复位参数。控制台类型、端口和波特率以工程配置为准。
+
 ## 功能
 串口数据监控和日志抓取
 

@@ -1,5 +1,9 @@
 # 命令: /ea size (固件资源分析)
 
+## ESP32 分支
+
+ESP32 工程先读取 [ESP32 适配流程](../workflows/esp32.md)，使用 SDK size、PlatformIO size 或匹配工具链报告；以下 Keil MAP 解析器不适用。
+
 ## 功能
 
 解析 Keil 编译生成的 `.map` 文件，统计固件 **Flash / RAM / 栈 / 堆** 使用情况，并支持**超限预警**（使用率 ≥ warn 警告，≥ err 超限）。

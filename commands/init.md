@@ -1,5 +1,9 @@
 # 命令: /ea init (新项目初始化)
 
+## ESP32 分支
+
+ESP32 项目先读取 [ESP32 适配流程](../workflows/esp32.md)，按实际框架、板型、SDK 版本和存储配置填写 context/project.json；不套用 Keil target、SWD 或默认芯片。状态目录与基线流程保持不变。
+
 ## 功能
 从零开始新嵌入式项目，生成 `<STATE_DIR>/` 标准结构 + `context.md` 骨架 + 基线快照。
 

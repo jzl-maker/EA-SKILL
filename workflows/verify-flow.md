@@ -2,6 +2,8 @@
 
 > 由 `commands/verify.md` 加载。EA-SKILL 纯嵌入式，此流程即默认验证流程。
 
+ESP32 工程改走 [ESP32 适配流程](esp32.md) 的验证分支，不执行下列 Keil/J-Link 四连；HVR 保留实际编译、烧录、运行日志和未覆盖项。
+
 ## 流程总览
 
 ```
