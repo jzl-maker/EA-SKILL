@@ -24,6 +24,7 @@ import difflib
 import hashlib
 import io
 import json
+import re
 import shutil
 import sys
 from datetime import datetime
@@ -108,9 +109,10 @@ def _protected_patterns(state: Path) -> tuple[str, ...]:
     files = _project_config(state).get("protected_files", [])
     if not isinstance(files, list) or any(not isinstance(rel, str) for rel in files):
         raise ValueError("protected_files must be a list of relative paths")
-    if any(Path(rel).is_absolute() or ".." in Path(rel).parts for rel in files):
+    files = [rel.replace("\\", "/") for rel in files]
+    if any(Path(rel).anchor or ".." in Path(rel).parts or not rel.strip() for rel in files):
         raise ValueError("protected_files must stay inside the project")
-    return (*PROTECTED_GLOBS, *(rel.replace("\\", "/") for rel in files))
+    return (*PROTECTED_GLOBS, *files)
 
 
 def snapshot(cwd: Path, state: Path) -> dict[str, str]:
@@ -120,7 +122,7 @@ def snapshot(cwd: Path, state: Path) -> dict[str, str]:
     build_dir = config.get("toolchain", {}).get("build_dir")
     excluded_build = (cwd / build_dir).resolve() if build_dir else None
     for pat in (*_protected_patterns(state), *KEY_GLOBS):
-        for p in cwd.glob(pat):
+        for p in cwd.glob(pat) if pat.startswith("**/") else (cwd / pat,):
             if not p.is_file() or EXCLUDED_DIRS.intersection(p.relative_to(cwd).parts):
                 continue
             if excluded_build and (p.resolve() == excluded_build or excluded_build in p.resolve().parents):
@@ -159,19 +161,23 @@ def _write_baseline(state: Path, base: dict[str, str]) -> None:
     ctx.parent.mkdir(parents=True, exist_ok=True)
     text = ctx.read_text(encoding="utf-8", errors="replace") if ctx.is_file() else ""
     marker = "## 关键文件基线（project_guard）"
-    if marker in text:
-        head, _, tail = text.partition(marker)
-        text = head + marker + "\n"
-    else:
-        text = text.rstrip() + "\n\n" + marker + "\n"
-    lines = [text, f"- 快照时间: {datetime.now().isoformat(timespec='seconds')}\n"]
+    lines = [marker + "\n", f"- 快照时间: {datetime.now().isoformat(timespec='seconds')}\n"]
     for rel in sorted(base):
         lines.append(f"- `{rel}` sha256: {base[rel]}\n")
-    ctx.write_text("".join(lines), encoding="utf-8")
+    section = "".join(lines)
+    existing = re.search(r"(?m)^" + re.escape(marker) + r"$", text)
+    if existing:
+        tail = text[existing.end():]
+        next_heading = re.search(r"(?m)^#{1,2} ", tail)
+        rest = "\n" + tail[next_heading.start():] if next_heading else ""
+        text = text[:existing.start()] + section + rest
+    else:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + section
+    ctx.write_text(text, encoding="utf-8")
 
 
 def check(cwd: Path, state: Path) -> tuple[list[str], list[str], dict[str, str]]:
-    """比对。返回 (已改保护区, 已改关键文件, 删除项)。"""
+    """比对。返回 (新增或改动的保护区, 已改关键文件, 删除项)。"""
     baseline = _load_baseline(state)
     current = snapshot(cwd, state)
     changed_protected: list[str] = []
@@ -184,7 +190,9 @@ def check(cwd: Path, state: Path) -> tuple[list[str], list[str], dict[str, str]]
         old = baseline.get(rel)
         new = current.get(rel)
         if old is None:
-            continue  # 新文件不算基线差异（改动才报）
+            if _is_protected(rel, protected_patterns):
+                changed_protected.append(rel)
+            continue
         if new is None:
             removed[rel] = old
             continue
@@ -244,18 +252,20 @@ def save_contents(cwd: Path, state: Path, base: dict[str, str]) -> tuple[int, li
     return saved, skipped
 
 
-def make_diff(cwd: Path, state: Path, rel: str, limit: int = MAX_DIFF_LINES) -> list[str]:
+def make_diff(
+    cwd: Path, state: Path, rel: str, limit: int = MAX_DIFF_LINES, *, added: bool = False,
+) -> list[str]:
     """返回该文件的 unified diff 行；拿不到基线副本时返回一行说明（**不静默返回空**）。"""
     old_path = _baseline_dir(state) / rel
-    if not old_path.is_file():
-        return [f"  (无基线副本，无法出 diff —— 下次 `--snapshot` 后即可)"]
-    old = _read_text(old_path)
+    if not added and not old_path.is_file():
+        return ["  (无基线副本，无法出 diff)"]
+    old = "" if added else _read_text(old_path)
     new = _read_text(cwd / rel)
     if old is None or new is None:
         return ["  (文件读取失败，无法出 diff)"]
     lines = list(difflib.unified_diff(
         old.splitlines(), new.splitlines(),
-        fromfile=f"a/{rel}", tofile=f"b/{rel}", lineterm=""))
+        fromfile="/dev/null" if added else f"a/{rel}", tofile=f"b/{rel}", lineterm=""))
     if not lines:
         # 哈希变了但文本一致：多半是行尾/编码层面的差异，值得说破而不是留白
         return ["  (文本内容无差异，哈希差异可能来自行尾/BOM/编码)"]
@@ -268,6 +278,10 @@ def make_diff(cwd: Path, state: Path, rel: str, limit: int = MAX_DIFF_LINES) -> 
 def _is_protected(rel: str, patterns: tuple[str, ...] = PROTECTED_GLOBS) -> bool:
     p = Path(rel)
     for pat in patterns:
+        if not pat.startswith("**/"):
+            if p == Path(pat):
+                return True
+            continue
         # match 对顶层文件的 `**/` 前缀模式不命中，需剥掉前缀再试
         if p.match(pat):
             return True
@@ -355,10 +369,11 @@ def main(argv: list[str] | None = None) -> int:
         # 保护区 diff 默认就打：需要人工审批的就是这些文件，只给个文件名让人签"确认"，
         # 等于让用户在没看见改动的情况下批准改动。
         if prot:
+            baseline = _load_baseline(state)
             print(f"\n── 保护区 diff（{len(prot)} 个）──")
             for rel in prot:
                 print(f"\n▌ {rel}")
-                for line in make_diff(cwd, state, rel):
+                for line in make_diff(cwd, state, rel, added=rel not in baseline):
                     print(line)
         if key:
             if args.diff:

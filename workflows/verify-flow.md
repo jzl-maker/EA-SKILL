@@ -1,160 +1,20 @@
-# 工作流: verify-flow（嵌入式验证四连）
+# 固件验证流程
 
-> 由 `commands/verify.md` 加载。EA-SKILL 纯嵌入式，此流程即默认验证流程。
+从 [验证命令](../commands/verify.md) 进入。ESP32 使用 [ESP32 工作流](esp32.md) 提供的构建、下载和日志命令。其他平台按 [平台与工具链](platforms.md) 确认实际入口。
 
-ESP32 工程改走 [ESP32 适配流程](esp32.md) 的验证分支，不执行下列 Keil/J-Link 四连；HVR 保留实际编译、烧录、运行日志和未覆盖项。
+1. **编译。** 按 [build](../commands/build.md) 保留目标、日志、退出码和产物。构建失败时诊断日志，修复后重跑受影响的阶段。
+2. **审计。** 在构建后及烧录前对照已有基线执行 `project_guard.py --check`。检查启动、链接、向量表及项目登记的分区和 SDK 配置，包括构建生成的差异。核对审批依据是否适用于当前差异。发现未审批的保护区改动时暂停烧录，决定如何处理后重新核对产物。
+3. **烧录。** 有授权且目标明确时按 [flash](../commands/flash.md) 执行。关闭自己启动且占用设备的监视器，核对探针序列号或串口、板卡版本、MCU、固件及地址来源。记录工具回读或校验的实际结论。写入或校验结论存疑时，保留日志并先定位原因。
+4. **启动与业务。** 使用可用的串口、RTT、匹配 ELF 的调试器或仪器取证。有特定启动日志要求时先开监听，再用已获授权的复位方式触发启动。日志采集设置结束条件，并释放自己打开的设备。PC/SP 只能表明采样点所处状态；用符号、断点命中记录、应用日志或仪器结果验证具体功能。读寄存器、停机、复位和写 RTT 读指针按实际副作用选择。
+5. **记录。** 逐项写入 HVR。编译通过、固件写入并校验、设备启动、业务验收是不同的里程碑；需要人工观察时列出预期和待填证据。
 
-## 流程总览
+| 阶段状态 | 判定 |
+|---|---|
+| 通过 | 阶段有足够证据达到约定条件 |
+| 失败 | 工具执行报错或观测证据违反验收条件 |
+| 受阻 | 缺少板卡、工具、授权、目标身份或足够证据 |
+| 跳过 | 超出用户请求或该板无需此阶段 |
 
-```
-通用 verify 流程
-   │
-   ├─ 四连执行：
-   │   ├─ ① build-keil       （编译固件）
-   │   ├─ ② flash            （烧录，含校验）—— 后端可插拔：openocd / jlink-native
-   │   ├─ ③ jlink-debug      （J-Link 运行验证）
-   │   └─ ④ serial-monitor   （抓取业务启动日志）—— 无串口时降级为 RTT
-   │
-   └─ 用户口述物理现象观察 → HVR 文件
-```
+没有硬件时仍可构建和运行可执行的主机测试。其他阶段按实际状态登记。切换串口与 RTT 时，确认替代通道能提供相同业务证据。仪器和回读工具的非零退出码按各自命令文档解释。
 
-**关键**：AI 连续自动执行四步，用户只需观察物理现象并口述结果。
-
-**降级路径**：四连里每一环都可能因**环境**（而非代码）不可达。不可达时**先试降级、
-并把降级事实显著标注进 HVR**，不要直接判验证失败 —— 那样报的是"环境没配好"，
-却看起来像"代码有问题"，是最误导人的一种失败。
-
-| 环节 | 不可达的判据 | 降级 |
-|------|-------------|------|
-| ② 烧录 | `LIBUSB_ERROR_NOT_SUPPORTED` + `No J-Link device found` | 换 `--backend jlink-native`（见下） |
-| ④ 串口 | 无可用 COM 口 / 目标没接 UART | **用 RTT 日志代替**，HVR 标注「串口缺失，以 RTT 代偿」 |
-
-## ① 编译（build-keil）
-
-```bash
-python <SKILL>/tools/build-keil/scripts/keil_builder.py \
-  --project <工程文件路径> \
-  --target <目标名> \
-  --log <STATE_DIR>/logs/build_S<N>.log
-```
-
-- `--project`：扫描工作区 `*.uvprojx`/`*.uvproj`
-- `--log`：**显式传**，否则日志落工程目录污染仓库（见 `commands/build.md`）
-- UV4 路径：从 `tool_config`（`/ea setup` 注册）读取
-
-结果提取（写 HVR）：编译状态 / 错误·警告数 / 固件大小 / 产物路径。
-**成功 → 自动进烧录；失败 → 分析日志请求修复。**
-
-## ② 烧录（后端可插拔）
-
-**按探针选后端**：ST-Link / CMSIS-DAP / DAPLink → openocd；**J-Link → jlink-native**
-（Windows 上装了 SEGGER 驱动时，OpenOCD 用不了 J-Link，见 `commands/flash.md`）。
-
-```bash
-# 后端 A：OpenOCD（默认）
-python <SKILL>/tools/flash-openocd/scripts/openocd_flasher.py --detect
-python <SKILL>/tools/flash-openocd/scripts/openocd_flasher.py \
-  --artifact <产物路径> \
-  --interface <stlink|cmsis-dap> \
-  --target <target/xxx.cfg>
-
-# 后端 B：J-Link 原生（自带独立回读校验；.bin 需 --base-address）
-python <SKILL>/tools/flash-openocd/scripts/openocd_flasher.py \
-  --backend jlink-native \
-  --artifact <产物路径> \
-  --device <芯片型号>
-```
-
-- 校验状态：verified / skipped
-- 失败分类：connection-failure / target-response-abnormal / project-config-error
-
-**后端 B 的结论可直接采信**：它把 Flash 回读回来，与**从产物文件自己解析出的**期望字节
-逐段比 MD5 —— 与 J-Link 自身的校验实现无关，因此能分辨 J-Link 的 `Verification failed`
-是真失败还是误报。**成功 → 自动进 J-Link 运行验证。**
-
-## ③ J-Link 运行验证（jlink-debug）
-
-烧录后**用 J-Link 确认固件真的在跑**（不依赖串口是否已配好）：
-
-```bash
-# 读寄存器：确认 PC 进入用户区（main），SP 合法
-py <SKILL>/tools/jlink-debug/scripts/jlink_debug.py --regs
-
-# 抓 RTT 启动日志（先 start 再复位，避免错过启动消息）
-py <SKILL>/tools/jlink-debug/scripts/jlink_debug.py --rtt start --log .ea/logs/rtt.log
-# → 触发复位 → 
-py <SKILL>/tools/jlink-debug/scripts/jlink_debug.py --rtt stop --log .ea/logs/rtt.log
-py <SKILL>/tools/jlink-debug/scripts/jlink_debug.py --rtt show --log .ea/logs/rtt.log --tail 50
-
-# 必要时读固件区内存比对
-py <SKILL>/tools/jlink-debug/scripts/jlink_debug.py --mem 0x08000000 --count 8
-```
-
-判定：
-- PC 落在 Flash 用户区（如 `0x0800xxxx`）且 SP 合法 → 固件已启动 ✅
-- RTT 抓到启动日志 → 启动路径确认 ✅
-- PC 停在 0x1FFFxxxx 系统区 / 看门狗复位循环 → 启动异常，进入 `/ea debug` 定位
-
-> ⚠️ IWDG 看门狗：halt 期间不喂狗会复位，读寄存器/内存要快；RTT start 必须先于复位。
-
-**成功 → 自动进串口。**
-
-## ④ 串口（serial-monitor）—— 无串口时降级为 RTT
-
-```bash
-python <SKILL>/tools/serial-monitor/scripts/serial_monitor.py \
-  --port COM5 --baud 115200 --duration 15 \
-  --wait-reset --auto-reset \
-  --interface <同上> \
-  --openocd-config interface/stlink.cfg \
-  --openocd-target target/stm32f4x.cfg \
-  --save .ea/logs/serial_S<N>.log
-```
-
-1. 打开串口监听 → 2. OpenOCD `reset halt` 复位 → 3. MCU 重启输出完整日志 → 4. 保存到 `logs/`
-
-常见错误：不传 `--interface` → Unsupported transport；不传 `--openocd-config` → invalid command name。
-
-### 降级：目标没接 UART / 没有可用 COM 口
-
-**不要报"验证失败"**。串口只是取日志的一条通道，RTT 能顶上的时候四连照样成立：
-
-```bash
-# 用 RTT 代偿串口日志（含复位前的历史，见 commands/debug.md）
-py <SKILL>/tools/jlink-debug/scripts/jlink_debug.py \
-  --rtt snapshot --reset-run --out .ea/logs/rtt_S<N>.log
-```
-
-HVR 的「执行记录」里**必须显式标注**：`串口 | 串口缺失，以 RTT 代偿`。
-
-⚠️ 代偿有边界，别当成等价物：
-
-- RTT 要求固件**链接了 SEGGER_RTT** 并调用过 `SEGGER_RTT_Init`；串口日志则只需 UART 初始化。
-  固件只做了 UART 输出时，RTT 取不到任何东西 —— 那是**固件没接 RTT**，不是"没有日志"。
-- 串口能验的是**引脚/电平/波特率这条物理链路**，RTT 验不到。降级后「UART 配置是否正确」
-  这一项在本次验证中**未被覆盖**，HVR 里要记为待补，不能因为日志拿到了就当验过了。
-
-## HVR 字段（嵌入式执行记录）
-
-verify 的 HVR 文件追加：
-
-```markdown
-## 嵌入式执行记录
-| 步骤 | 工具 | 结果 |
-|------|------|------|
-| 编译 | build-keil | <成功/失败> + 产物路径 |
-| 烧录 | flash（openocd / jlink-native） | <成功/失败> + backend + interface + verified |
-| J-Link 验证 | jlink-debug | <PC 地址 / RTT 日志 / 异常现象> |
-| 串口 | serial-monitor | <抓到启动日志/未抓到/串口缺失，以 RTT 代偿> |
-
-> 降级过的环节要写清「原本该验什么、这次没验到什么」，别只写一个"成功"。
-> 例：`串口 | 串口缺失，以 RTT 代偿（UART 物理链路本次未覆盖）`
-
-### 物理现象（用户口述）
-- <用户观察>
-```
-
-## 相关文件
-- `commands/verify.md` — verify 入口（含保护区审计）
-- `commands/build.md` / `flash.md` / `serial.md` / `debug.md` — 四连工具细则
-- `templates/hvr-template.md` — HVR 模板
+使用 RTT 前确认固件启用了 SEGGER RTT 与目标通道。用 RTT 代采启动日志时，UART 的实际引脚、电平和波特率仍需要串口或仪器证据。带独立看门狗的固件要考虑停机调试对复位和现场的影响。

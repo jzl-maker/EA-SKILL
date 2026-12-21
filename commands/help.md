@@ -15,7 +15,7 @@
 嵌入式 AI 开发管家 — /ea 命令
 
 环境/项目:
-  setup            环境工具初始化（权限 / 工具路径 / CLAUDE.md 触发器）
+  setup            按工程检查工具和依赖
   init <name>      新项目初始化（建 context + 基线快照）
   si [path]        存量项目接入（代码审计 + context + 基线快照）
   rec [name]       恢复项目（state + context 摘要）
@@ -32,8 +32,8 @@
   test board <功能>       生成板级工装验收用例（用例 .md + 板载测试固件/驱动脚本）
 
 嵌入式工具:
-  build            编译（Keil UV4）
-  flash            烧录（OpenOCD）
+  build            编译选定固件目标
+  flash            按项目选择下载工具
   serial           串口监控（CLI/MCP）
   debug            调试（J-Link RTT 取证/断点/内存/寄存器/复位放行；OpenOCD 免停机监控）
   svd              SVD 寄存器地图（外设 / 位域 / 枚举 + 免断点读值）
@@ -43,7 +43,7 @@
   map              Map 文件解析（对象排行 / 分段分布 / 符号映射）
 
 验证/记录:
-  verify s<N>      步骤验证（HVR + 编译→烧录→J-Link 验证→串口 + 保护区审计）
+  verify s<N>      步骤验证（HVR + 构建和板级证据 + 保护区审计）
   record s<N>      输出修改记录（文件清单 + diff + 测试证据）
   help [命令]      查看帮助
 ```
@@ -65,7 +65,7 @@
 /ea help test       # 测试生成（unit / board）
 
 嵌入式工具:
-/ea help build      # 编译（Keil UV4）
+/ea help build      # 编译选定固件目标
 /ea help flash      # 烧录（openocd / jlink-native 双通道）
 /ea help serial     # 串口监控
 /ea help debug      # 调试（J-Link / OpenOCD 双后端）
@@ -85,7 +85,7 @@
 > 漏掉的那几条会让人以为命令不存在。
 
 ## 红线提醒
-任何命令执行中都需遵守 SKILL.md 红线：保护区文件禁随意改、老工程增量修改、所有修改给 diff、GBK 编码。
+任何命令执行中都需遵守 SKILL.md 红线：保护区文件禁随意改、老工程增量修改、所有修改给 diff、保持工程现有编码。
 
 ## 相关文件
 - `commands/<cmd>.md` — 各命令完整定义

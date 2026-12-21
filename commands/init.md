@@ -31,7 +31,7 @@ ESP32 项目先读取 [ESP32 适配流程](../workflows/esp32.md)，按实际框
    - 读 `~/.claude/chips.json`（最近使用 + 内置列表）
    - 用户选择或自定义输入
    - 外设列表（GPIO/UART/I2C/SPI/CAN/Timer/ADC...）写入 context
-4. **【工具链确认】** 确认编译/烧录/调试工具链（Keil target / OpenOCD interface / J-Link 设备名），写入 `project.json`
+4. **【工具链确认】** 按 [平台与工具链](../workflows/platforms.md) 确认构建目标、下载工具和探针，写入 `project.json`
 5. **【基线快照】** `python <SKILL>/tools/shared/project_guard.py --snapshot`
    - 对保护区文件 + 当前源文件做 SHA-256 → 写入 context.md 基线区
    - 新项目此时无源文件，基线为空表，`si` 接入老工程时才真正生效

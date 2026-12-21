@@ -6,7 +6,7 @@
 
 - 优先沿用已有框架，不迁移 ESP-IDF、PlatformIO 或 Arduino，不自动升级 SDK。
 - 有 `platformio.ini` 时按 PlatformIO 管理，读取选中的 `[env:...]`、`board`、`framework`、`platform`、构建参数和分区配置；多个环境且未指定时只确认目标环境。
-- ESP-IDF 从根 `CMakeLists.txt` 的 `project.cmake` 引入、`idf_component.yml`、`sdkconfig` 或 `sdkconfig.defaults` 识别；入口为 `app_main()`，组件为 `main/` 和 `components/`。
+- ESP-IDF 优先核对根 `CMakeLists.txt` 引用的 `project.cmake`。组件 manifest 与 sdkconfig 可作为补充线索；入口为 `app_main()`，组件为 `main/` 和 `components/`。
 - Arduino 从 `.ino`、`setup()`、`loop()` 识别；使用项目实际 FQBN，不凭 ESP32 系列名猜开发板。
 - 从 `CONFIG_IDF_TARGET`、CMake 配置、PlatformIO board 定义或 FQBN 核对具体芯片。配置互相冲突时停下确认，不自动执行 `set-target`。
 - 区分 Xtensa 与 RISC-V，不使用 `arm-none-eabi-*`、Thumb 地址修正、Cortex-M 寄存器或 `0x08000000` 固件地址。
@@ -27,7 +27,7 @@
 
 读取已有 SDK 锁定和组件依赖；缺失工具时只报告所需工具，不要求安装 Keil、J-Link 或通用 xpack OpenOCD。需要 JTAG 时使用该 ESP-IDF 版本附带的 Espressif OpenOCD。
 
-以退出码判定编译结果，保存日志到 `<STATE_DIR>/logs/`。从实际构建配置定位本次 ELF、BIN、MAP 与烧录参数，不按修改时间挑选其他环境的固件。ESP-IDF 默认产物在 `build/`，PlatformIO 在 `.pio/build/<env>/`；构建目录覆盖时以实际配置为准。
+以退出码判定编译结果，保存日志到 `<STATE_DIR>/logs/`。从实际构建配置定位本次 ELF、BIN、MAP 与烧录参数，不按修改时间挑选其他环境的固件。ESP-IDF 默认产物在 `build/`，PlatformIO 在 `.pio/build/<env>/`；构建目录覆盖时以实际配置为准。项目指定了 ESP-IDF `-B <build-dir>` 时，构建、烧录和 monitor 复用该参数或同一 preset。
 
 `/ea build` 只编译，不自动烧录。只有明确请求烧录或执行 `/ea verify` 时进入硬件写入。
 
@@ -66,6 +66,6 @@
 - JTAG 仅在板型、接线和芯片支持已确认时启用。原生 ESP-IDF 使用 `idf.py openocd` 与 `idf.py gdb` 及实际 board 配置；不调用现有 ARM 专用调试脚本，不承诺运行中读取完全无干扰。
 - `/ea size` 原生 ESP-IDF 使用 `idf.py size`、`idf.py size-components`、`idf.py size-files`；PlatformIO 使用 `pio run -e <env> -t size`，Arduino 使用构建报告和匹配工具链的 `size`。
 - `/ea map` 使用本次 GCC MAP 和 SDK 资源报告；查符号使用匹配工具链的 `nm -S --size-sort <elf>`，不交给 Keil MAP 解析器。静态 RAM/Flash 使用量不能替代运行时堆、最大连续块、PSRAM 与各任务栈余量。
-- `/ea verify` 执行框架编译、授权烧录、串口启动与业务检查、保护区审计。JTAG 是可选项；缺板卡/串口标记为未验证，不判固件失败，也不把仅编译通过当成板级验证通过。
+- `/ea verify` 执行框架编译、保护区审计、授权烧录、串口启动与业务检查。JTAG 是可选项；缺板卡/串口标记为未验证，不判固件失败，也不把仅编译通过当成板级验证通过。
 - 验证记录使用实际工具名、芯片、环境、固件路径和覆盖项；不填虚构的 J-Link PC/SP 或 RTT 结果。
 - 分区表（含自定义 CSV）、`sdkconfig`/`sdkconfig.defaults*`、`platformio.ini`、启动/链接配置及安全配置属于保护区。在 `project.json.protected_files` 登记项目内的相对路径，使自定义文件也参与基线审计。构建生成的 sdkconfig 差异必须审计，不能静默接受。

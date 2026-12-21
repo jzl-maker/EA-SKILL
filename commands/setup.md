@@ -1,162 +1,20 @@
-# 命令: /ea setup (环境/工具初始化)
+# /ea setup
 
-## ESP32 分支
+检查当前工程需要的工具、路径和可选依赖。默认使用只读检查。
 
-ESP32 工程先读取 [ESP32 适配流程](../workflows/esp32.md)，仅检查当前框架需要的 SDK、Python、下载和串口工具。Keil/J-Link 不必安装；JTAG 按需使用 Espressif OpenOCD，不自动下载下文的通用 xpack 版本。
+1. 从工程配置确认构建系统和任务。工程不明确时先运行 [工程识别脚本](../tools/shared/project_detect.py)。用 [平台与工具链](../workflows/platforms.md) 选择要检查的工具。
+2. 在工程根目录使用当前 Python 环境执行以下检查。将路径和工具参数替换为当前工程的实际值。
 
-## 功能
-初始化 EA-SKILL 开发环境，一次配置长期有效：
-1. 更新 Claude 权限配置（允许脚本执行 / 状态文件编辑，禁止危险操作）
-2. 探测并注册工具路径（Keil UV4 / OpenOCD / J-Link）
-3. 自动下载 OpenOCD（如果未安装）
-4. 注册全局 CLAUDE.md 触发器（编译/烧录/串口/RTT/断点/需求分析/文档识别 关键词 → 命令文档指针）
+   ```text
+   python "<SKILL>/tools/shared/detect_tools.py" --detect --tool uv4 --tool openocd --json
+   python "<SKILL>/tools/shared/detect_tools.py" --detect --tool idf.py --json
+   python "<SKILL>/tools/shared/tool_config.py" list --json
+   ```
 
-## 触发
-```
-/ea setup
-```
+   `--tool` 可重复传入。只读探测退出码 0 表示所选工具均定位到路径，1 表示有缺项。探测仅定位文件，之后可按所选工具检查版本。ESP-IDF 应优先在已激活的 SDK 环境检查。
+3. 仅在确需登记路径且目标脚本读取该配置时，使用 `tool_config.py set <工具名> <路径>` 写工程配置。用户要求共享配置时可加 `--global`。若发现路径失效，先核实工作区覆盖和实际安装位置。
+4. 按任务检查可选依赖。串口脚本用 `pyserial`，串口 MCP 有自己的 [依赖和启动说明](../tools/serial-mcp/README.md)。仪器和 PDF 分别运行 [仪器依赖检查](../tools/instrument/scripts/deps_check.py) 和 [文档依赖检查](../tools/doc-reader/scripts/deps_check.py) 的 `--detect`。按需使用对应虚拟环境安装缺项。
 
-## 执行流程
+普通安装依赖客户端原生 Skill 发现。旧版 Claude Code 的全局指针仍可通过 [register_claude_md.py](../tools/shared/register_claude_md.py) 的 `--check` 检查，用户明确要求时可以登记。当前客户端权限沿用其现有设置，安装外部工具按用户指定的平台、版本和来源执行。
 
-### 步骤 1: 更新权限配置
-自动更新 `~/.claude/settings.json`，追加脚本执行权限：
-
-```json
-"permissions": {
-  "allow": [
-    "Read", "Glob", "Grep", "Search",
-    "Bash(git:status)", "Bash(git:diff)",
-    "Bash(ls:*)",
-    "Edit(**/.ea/**/*.md)", "Write(**/.ea/**/*.md)",
-    "Edit(**/.em/**/*.md)", "Write(**/.em/**/*.md)",
-    "Bash(python:*)",
-    "Bash(python */EA-SKILL/tools/build-keil/*.py)",
-    "Bash(python */EA-SKILL/tools/flash-openocd/*.py)",
-    "Bash(python */EA-SKILL/tools/serial-monitor/*.py)",
-    "Bash(python */EA-SKILL/tools/jlink-debug/*.py)",
-    "Bash(py */EA-SKILL/tools/svd/*.py)",
-    "Bash(py */EA-SKILL/tools/instrument/*.py)",
-    "Bash(py */EA-SKILL/tools/doc-reader/*.py)",
-    "Bash(py */EA-SKILL/tools/resource/*.py)",
-    "Bash(py -m pip install *)",
-    "Bash(python */EA-SKILL/tools/shared/*.py)"
-  ],
-  "ask": [
-    "Write(**/.ea/discussion/**/*.md)",
-    "Edit(**/.ea/discussion/**/*.md)"
-  ],
-  "deny": [
-    "Bash(rm:*)", "Bash(sudo:*)", "Bash(git push:*)"
-  ]
-}
-```
-
-### 步骤 2: 探测工具路径
-```bash
-python EA-SKILL/tools/shared/detect_tools.py
-```
-找到的工具自动注册到 `%APPDATA%/ea_skill/config.json`（工作区级 `.ea_skill.json` 可覆盖）。
-
-### 步骤 3: 注册工具
-| 工具 | config key | 必须 | 说明 |
-|------|-----------|------|------|
-| OpenOCD | `openocd` | ✅ 必须 | 烧录工具（未安装则自动下载）|
-| Keil UV4 | `uv4` | ✅ 必须 | 编译工具（用户手动指定）|
-| J-Link | `jlink` | 可选 | 烧录 + 调试工具（debug 命令需要）|
-| Logic 2 | `logic2` | 可选 | Saleae 逻辑分析仪软件（la 命令需要，探测到即注册）|
-
-未找到的工具：OpenOCD → 自动下载；Keil UV4 → 提示用户手动指定；其余 → 提示手动指定。
-
-### 仪器工具（/ea la /ea scope，可选）
-
-`la`（Saleae 逻辑分析仪）与 `scope`（Rigol 示波器）依赖第三方 pip 包与硬件后端，按需启用：
-
-```bash
-# 探测依赖与后端（Logic 2 软件 / 端口 / VISA 资源）
-py <SKILL>/tools/instrument/scripts/deps_check.py --detect
-# 缺 pip 包时安装（重依赖，确认后执行）
-py <SKILL>/tools/instrument/scripts/deps_check.py --install
-```
-
-- **pip 依赖**：`logic2-automation` / `pyvisa` / `pyvisa-py` / `numpy` / `matplotlib`
-- **Logic 2 软件**（非 pip）：Saleae 官网下载或 `winget install Saleae.Logic2`；探测到即注册 `logic2` 工具路径
-- **Rigol 示波器**：USB 直连需 USB-TMC 驱动（Zadig 装 WinUSB），或用系统 VISA 后端
-- 无硬件自测：`/ea la --simulate`（模拟设备）、`/ea scope --parse-tmc`（合成 TMC 块）
-
-### 文档识别工具（/ea doc，可选）
-
-`doc` 解析 PDF / Word / Excel。**只有 PDF 需要 pip 包**，DOCX / XLSX 走标准库零依赖：
-
-```bash
-# 探测（DOCX/XLSX 恒为就绪）
-py <SKILL>/tools/doc-reader/scripts/deps_check.py --detect
-# 装 pdfplumber（PDF 解析需要）
-py <SKILL>/tools/doc-reader/scripts/deps_check.py --install
-```
-
-- **pip 依赖**：`pdfplumber`（仅 PDF）
-- **DOCX / XLSX**：标准库 `zipfile` + `xml.etree`，无需安装
-- 扫描件 PDF（无文本层）不支持，提示改用 `Read` 工具视觉识别
-
-### 步骤 4: 自动下载 OpenOCD
-OpenOCD 是烧录必须工具，未安装时自动下载 xpack 发行版：
-```
-https://github.com/xpack-dev-tools/openocd-xpack/releases
-```
-
-### 步骤 5: 注册全局 CLAUDE.md 触发器
-把「编译/烧录/串口/RTT/断点/需求分析/文档识别」关键词 → 命令文档的指针表幂等写入 `~/.claude/CLAUDE.md`，实现按需动态加载：
-
-```bash
-python EA-SKILL/tools/shared/register_claude_md.py
-```
-
-| 状态 | 行为 |
-|------|------|
-| 已存在 `## EA-SKILL 嵌入式工具（动态加载）` section | 跳过（幂等）|
-| 已存在但缺 section | 追加 |
-| 不存在 | 创建并写入模板 |
-
-仅检查（不写入）：`python .../register_claude_md.py --check`
-
-> ⚠️ 原则：CLAUDE.md 只写指针（≤10 行），不灌用法；Claude 按需 Read 命令文档。
-
-## Git 权限
-
-`setup` 同时建议追加 Git 白名单：
-```json
-[
-  "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
-  "Bash(git add:*)", "Bash(git commit:*)", "Bash(git tag:*)"
-]
-```
-**禁止**：`Bash(git push:*)`（AI 只提议 commit，push 由用户手动执行）。
-
-## Python 环境检查
-
-`setup` 检查 Python 与依赖（pyserial / mcp / instrument 可选 / doc-reader 可选），缺失则 `pip install`。
-
-## 输出示例
-
-```
-🔧 EA-SKILL 环境初始化
-
-[1/5] 更新权限配置...   ✅
-[2/5] 探测工具...
-  ✅ openocd: D:/OpenOCD/xpack-openocd-0.12.0-7/bin/openocd.exe
-  ✅ uv4: C:/Keil_v5/UV4/UV4.exe
-  ✅ jlink: C:/Program Files/SEGGER/JLink/JLink.exe
-[3/5] 注册工具路径...   ✅
-[4/5] 检查 OpenOCD...   ✅
-[5/5] 注册 CLAUDE.md 触发器...   ✅
-
-━━━━━━━━━━━━━━━━━━━━━━━━
-✅ 初始化完成！下一步：/ea init <name> 或 /ea si [path]
-```
-
-## 相关文件
-- `tools/doc-reader/` — 文档识别（PDF/Word/Excel，`/ea doc` 用）
-- `tools/shared/detect_tools.py` — 工具探测
-- `tools/shared/tool_config.py` — 工具路径持久化（`%APPDATA%/ea_skill/config.json`）
-- `tools/shared/register_claude_md.py` — CLAUDE.md 触发器注册
-- `templates/claude-md-snippet.md` — 触发器模板
+返回当前工程所需工具、已定位路径或版本，以及会阻塞当前任务的缺项。

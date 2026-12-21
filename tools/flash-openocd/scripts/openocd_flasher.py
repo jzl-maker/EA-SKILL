@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -75,31 +76,17 @@ class FlashResult:
 # ---------------------------------------------------------------------------
 
 def check_openocd() -> tuple[bool, str | None]:
-    # 配置文件
-    configured = get_tool_path("openocd")
-    if configured:
-        configured_path = shutil.which(configured) or configured
-        if Path(configured_path).exists():
-            try:
-                result = subprocess.run(
-                    [configured_path, "--version"], capture_output=True, text=True, timeout=5,
-                )
-                version = (result.stdout or result.stderr).strip().split("\n")[0]
-                return True, version
-            except Exception:
-                return True, None
-
-    path = shutil.which("openocd")
+    path = _get_openocd_executable()
     if not path:
         return False, None
     try:
         result = subprocess.run(
-            ["openocd", "--version"], capture_output=True, text=True, timeout=5,
+            [path, "--version"], capture_output=True, text=True, errors="replace", timeout=5,
         )
-        version = (result.stdout or result.stderr).strip().split("\n")[0]
-        return True, version
-    except Exception:
-        return True, None
+        version = (result.stdout or result.stderr).strip().partition("\n")[0]
+        return result.returncode == 0, version or None
+    except (OSError, subprocess.TimeoutExpired):
+        return False, None
 
 
 def canonical_interface(name: str | None) -> str | None:
@@ -115,14 +102,11 @@ def _get_openocd_executable() -> str | None:
     """获取 OpenOCD 可执行文件路径（配置优先于 PATH）。"""
     configured = get_tool_path("openocd")
     if configured:
-        # 如果是绝对路径，直接返回；否则用 which 查找
-        if Path(configured).is_absolute():
-            return configured
+        if Path(configured).is_file():
+            return str(Path(configured).resolve())
         found = shutil.which(configured)
         if found:
             return found
-        # 配置了但找不到，尝试当作命令名查找
-        return shutil.which("openocd") or configured
     return shutil.which("openocd")
 
 
@@ -160,12 +144,10 @@ def choose_interface(explicit: str | None, no_detect: bool) -> str | None:
     available = detect_probes()
     if not available:
         return None
-    chosen = available[0]
     if len(available) > 1:
-        print(f"ℹ️ 检测到多个探针: {', '.join(available)}，默认选择 {chosen}")
-    else:
-        print(f"ℹ️ 自动检测到探针: {chosen}")
-    return chosen
+        raise ValueError(f"检测到多个探针类型: {', '.join(available)}，请指定 --interface")
+    print(f"ℹ️ 自动检测到探针: {available[0]}")
+    return available[0]
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +156,7 @@ def choose_interface(explicit: str | None, no_detect: bool) -> str | None:
 
 def identify_artifact(artifact_path: str) -> tuple[str | None, int]:
     p = Path(artifact_path)
-    if not p.exists():
+    if not p.is_file():
         return None, 0
     ext = p.suffix.lower()
     kind = ARTIFACT_EXTENSIONS.get(ext)
@@ -182,7 +164,7 @@ def identify_artifact(artifact_path: str) -> tuple[str | None, int]:
         size = p.stat().st_size
     except OSError:
         size = 0
-    return kind, size
+    return (kind, size) if size else (None, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +219,7 @@ def build_flash_command(
     openocd_path: str | None = None,
 ) -> list[str] | None:
     if not openocd_path:
-        openocd_path = get_tool_path("openocd") or "openocd"
+        openocd_path = _get_openocd_executable() or "openocd"
     cmd: list[str] = [openocd_path]
 
     # 接口配置
@@ -257,7 +239,7 @@ def build_flash_command(
         cmd.extend(["-f", tgt])
 
     # 检查是否有任何配置
-    has_config = interface or configs or targets
+    has_config = configs or targets
     if not has_config:
         print("❌ 烧录需要 OpenOCD 配置。")
         print("   请提供 --interface + --target，或 --config。")
@@ -268,49 +250,41 @@ def build_flash_command(
         cmd.extend(["-c", custom_command])
     else:
         artifact_posix = str(artifact).replace("\\", "/")
-        # J-Link 需要特殊处理：先 halt 再烧录，最后 reset run
-        if interface == "jlink":
-            # J-Link: init; halt; program <file>; verify; reset run; exit
-            openocd_cmds = ["init", "halt"]
-            program_cmd = f"program {artifact_posix}"
-            if artifact_kind == "bin" and base_address:
-                program_cmd += f" {base_address}"
-            if verify:
-                program_cmd += " verify"
-            if reset:
-                program_cmd += " reset run"
-            openocd_cmds.append(program_cmd)
-            openocd_cmds.append("exit")
-        else:
-            # ST-Link/CMSIS-DAP: init; program <file>; verify; reset; exit
-            openocd_cmds = ["init"]
-            program_cmd = f"program {artifact_posix}"
-            if artifact_kind == "bin" and base_address:
-                program_cmd += f" {base_address}"
-            if verify:
-                program_cmd += " verify"
-            if reset:
-                program_cmd += " reset"
-            openocd_cmds.append(program_cmd)
-            openocd_cmds.append("exit")
-        flash_cmd = "; ".join(openocd_cmds)
-        cmd.extend(["-c", flash_cmd])
+        # OpenOCD's program helper evaluates the filename again inside braces.
+        if any(char in artifact_posix for char in "{}\r\n"):
+            print("❌ 请将固件放到不含花括号或换行的路径。")
+            return None
+        program_args = ["program", "{" + artifact_posix + "}"]
+        if artifact_kind == "bin":
+            if not base_address or not re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", base_address):
+                print("❌ BIN 烧录基地址必须是十六进制或十进制整数。")
+                return None
+            address = int(base_address, 16 if base_address.lower().startswith("0x") else 10)
+            program_args.append(hex(address))
+        if verify:
+            program_args.append("verify")
+        if reset:
+            program_args.append("reset")
+        program_args.append("exit")
+        cmd.extend(["-c", " ".join(program_args)])
 
     return cmd
 
 
-def run_flash(cmd: list[str], verbose: bool) -> tuple[bool, list[str]]:
+def run_flash(
+    cmd: list[str], verbose: bool, *, require_program: bool, require_verify: bool,
+) -> tuple[bool, bool, bool, list[str]]:
     cmd_str = " ".join(cmd)
     print(f"⚡ 烧录命令: {cmd_str}")
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=60,
+            cmd, capture_output=True, text=True, errors="replace", timeout=60,
         )
     except subprocess.TimeoutExpired:
-        return False, ["❌ OpenOCD 烧录超时（60 秒）"]
-    except FileNotFoundError:
-        return False, ["❌ 未找到 openocd 命令"]
+        return False, False, False, ["❌ OpenOCD 烧录超时（60 秒）"]
+    except OSError as exc:
+        return False, False, False, [f"❌ 无法运行 OpenOCD: {exc}"]
 
     combined = result.stdout + "\n" + result.stderr
     evidence: list[str] = []
@@ -322,12 +296,15 @@ def run_flash(cmd: list[str], verbose: bool) -> tuple[bool, list[str]]:
 
     # 判断烧录结果
     combined_lower = combined.lower()
-    if result.returncode == 0 and "verified" in combined_lower:
-        print("✅ 烧录成功，校验通过")
-        return True, evidence
+    programmed = "** programming finished **" in combined_lower
+    verified = "** verified ok **" in combined_lower
+    reset = "** resetting target **" in combined_lower
     if result.returncode == 0:
-        print("✅ 烧录成功")
-        return True, evidence
+        if (require_program and not programmed) or (require_verify and not verified):
+            evidence.extend(combined.strip().splitlines()[-15:])
+            evidence.append("OpenOCD 缺少编程完成或校验通过的证据")
+            return False, verified, reset, evidence
+        return True, verified, reset, evidence
 
     # 失败分析
     last_lines = combined.strip().split("\n")[-15:]
@@ -340,7 +317,7 @@ def run_flash(cmd: list[str], verbose: bool) -> tuple[bool, list[str]]:
     elif "invalid command" in combined_lower or "can't find" in combined_lower:
         evidence.insert(0, "failure_hint: project-config-error (配置文件无效)")
 
-    return False, evidence
+    return False, verified, reset, evidence
 
 
 # ---------------------------------------------------------------------------
@@ -420,7 +397,8 @@ def build_parser() -> argparse.ArgumentParser:
   %(prog)s --artifact build/fw.bin --target target/stm32f1x.cfg --base-address 0x08000000
         """,
     )
-    parser.add_argument("--detect", action="store_true", help="探测 OpenOCD 环境和已连接探针")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--detect", action="store_true", help="探测 OpenOCD 环境和已连接探针")
     parser.add_argument(
         "--backend", choices=["openocd", "jlink-native"], default="openocd",
         help="烧录通道：openocd（默认）；jlink-native = J-Link 官方通道 + 独立回读校验",
@@ -437,7 +415,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-verify", action="store_true", help="跳过烧录后校验")
     parser.add_argument("--no-reset", action="store_true", help="烧录后不复位")
     parser.add_argument("--no-detect", action="store_true", help="禁止自动探测调试接口")
-    parser.add_argument("--scan-configs", help="扫描指定目录中的 OpenOCD 配置线索")
+    modes.add_argument("--scan-configs", help="扫描指定目录中的 OpenOCD 配置线索")
     parser.add_argument("--openocd-command", help="自定义 OpenOCD 烧录命令")
     parser.add_argument("--save-config", action="store_true", help="探测成功后保存工具路径到配置")
     # --backend jlink-native 的透传参数（--interface 那组是 OpenOCD 探针名，语义不同，故单列）
@@ -452,7 +430,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--verify-only", action="store_true",
                         help="跳过烧录，只回读比对（jlink-native）")
     parser.add_argument("--json", action="store_true", help="额外输出 JSON 结论（jlink-native）")
-    parser.add_argument("--dry-run", action="store_true", help="只打印将执行的命令，不实际烧录")
+    modes.add_argument("--dry-run", action="store_true", help="离线预览命令，不接触调试探针")
     parser.add_argument("-v", "--verbose", action="store_true", help="详细输出")
     return parser
 
@@ -508,10 +486,15 @@ def main() -> int:
 
     # J-Link 原生通道分流（必须在 check_openocd() 之前 —— 它不需要 OpenOCD）
     if args.backend == "jlink-native":
+        if args.detect or args.scan_configs:
+            parser.error("J-Link 原生环境探测请使用 jlink_debug.py --detect")
         if not args.artifact:
             print("❌ 请提供 --artifact（固件产物路径）。")
             return 1
         return delegate_jlink_native(args)
+
+    if args.verify_only:
+        parser.error("--verify-only 仅支持 --backend jlink-native")
 
     # 探测模式
     if args.detect:
@@ -537,8 +520,7 @@ def main() -> int:
         return 1
 
     # 检查 openocd
-    available, _ = check_openocd()
-    if not available:
+    if not args.dry_run and not check_openocd()[0]:
         print("❌ 未找到 openocd，请先安装。")
         return 1
 
@@ -564,15 +546,17 @@ def main() -> int:
         return 1
 
     # 选择接口
-    interface = choose_interface(args.interface, args.no_detect)
+    try:
+        interface = choose_interface(args.interface, args.no_detect or args.dry_run)
+    except ValueError as exc:
+        print(f"❌ {exc}")
+        return 1
 
     verify = not args.no_verify
     reset = not args.no_reset
 
     # 解析 openocd 执行路径
-    openocd_path = get_tool_path("openocd")
-    if not openocd_path:
-        openocd_path = shutil.which("openocd")
+    openocd_path = _get_openocd_executable()
 
     # 组装命令
     cmd = build_flash_command(
@@ -590,10 +574,18 @@ def main() -> int:
     if cmd is None:
         return 1
 
+    if args.dry_run:
+        print("dry-run: " + json.dumps(cmd, ensure_ascii=False))
+        return 0
+
     cmd_str = " ".join(cmd)
 
     # 执行烧录
-    ok, evidence = run_flash(cmd, verbose=args.verbose)
+    native_program = not args.openocd_command
+    ok, verified, reset_reported, evidence = run_flash(
+        cmd, verbose=args.verbose, require_program=native_program,
+        require_verify=native_program and verify,
+    )
 
     # 分析失败分类
     failure_category = None
@@ -609,20 +601,21 @@ def main() -> int:
                 failure_category = "project-config-error"
                 break
         if not failure_category:
-            failure_category = "connection-failure"
+            failure_category = "program-result-unconfirmed"
 
     target_str = ", ".join(args.target) if args.target else None
 
     result = FlashResult(
         status="success" if ok else "failure",
-        summary="烧录成功" if ok else "烧录失败",
+        summary=("自定义 OpenOCD 命令执行完成" if args.openocd_command else "烧录成功")
+        if ok else "烧录失败或缺少成功证据",
         command=cmd_str,
         interface=interface,
         target_config=target_str,
         artifact_path=artifact_path,
         artifact_kind=kind,
-        verified=verify and ok,
-        reset=reset and ok,
+        verified=ok and verified,
+        reset=ok and reset_reported,
         failure_category=failure_category,
         evidence=evidence,
     )

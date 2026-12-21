@@ -41,23 +41,25 @@ python <SKILL>/tools/flash-openocd/scripts/openocd_flasher.py \
   --artifact build/app.hex \
   --device N32G4FRRE
 
-# 只回读校验（不烧），或看将要执行什么
+# J-Link 原生通道只回读校验
 python <SKILL>/tools/flash-openocd/scripts/openocd_flasher.py \
   --backend jlink-native --artifact build/app.hex --verify-only
 ```
 
 `.bin` 必须给 `--base-address 0x08000000`（BIN 自身不含地址信息，工具**拒绝猜**）。
-`.hex` / `.elf` / `.axf` 自带地址，无需。加 `--json` 输出机读结论。
+`.hex` / `.elf` / `.axf` 自带地址。J-Link 原生通道可加 `--json` 输出机读结论。OpenOCD 默认通道要求工具报告编程完成和校验通过。需要 `--verify-only` 时使用 J-Link 原生通道。
+
+离线预览可加 `--dry-run`。OpenOCD 预览时传入明确的 `--interface` 和目标配置，或提供已包含两者的板级配置。选用板级配置直接烧录时可用 `--no-detect`，由配置文件管理探针。已连接多种探针时，请显式传入目标探针类型。
 
 ## 参数来源
 
 | 参数 | 来源 |
 |------|------|
-| `--artifact` | 从 build-keil 的产物路径获取（AXF/ELF/HEX） |
+| `--artifact` | 使用当前目标的已确认产物（AXF/ELF/HEX 或带明确地址的 BIN） |
 | `--interface` | 从 `--detect` 探测结果获得（stlink/jlink/cmsis-dap） |
 | `--target` | 根据芯片型号选择（GD32F407 → `target/stm32f4x.cfg`） |
 | `--backend` | 探针是 J-Link → `jlink-native`；其余 → `openocd` |
-| `--device` | jlink-native 专用，芯片型号（默认 `N32G4FRRE`） |
+| `--device` | jlink-native 专用，芯片型号（总是传入已确认的设备名，避免使用脚本兼容默认值） |
 | `--settle` | jlink-native 专用，编程后静置秒数（默认 10）。**别调 0**，除非你确定板子不需要（见「编程后不能立刻回读」） |
 
 ## 结果处理
@@ -65,8 +67,8 @@ python <SKILL>/tools/flash-openocd/scripts/openocd_flasher.py \
 | 字段 | 检查要点 |
 |------|----------|
 | 烧录状态 | success / failure |
-| 校验状态 | verified / skipped |
-| 失败分类 | connection-failure / target-response-abnormal / project-config-error |
+| 校验状态 | 以工具的实际校验输出为准，定制命令缺少证据时单独核对 |
+| 失败分类 | connection-failure / target-response-abnormal / project-config-error / program-result-unconfirmed |
 
 ## 自动决策
 

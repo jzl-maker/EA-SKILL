@@ -20,6 +20,7 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -113,14 +114,14 @@ def is_windows() -> bool:
 def find_uv4(explicit_path: str | None = None) -> str | None:
     if explicit_path:
         p = Path(explicit_path)
-        if p.exists():
-            return str(p)
+        if p.is_file():
+            return str(p.resolve())
         return None
 
     # 配置文件
     configured = get_tool_path("uv4")
-    if configured and Path(configured).exists():
-        return configured
+    if configured and Path(configured).is_file():
+        return str(Path(configured).resolve())
 
     # 环境变量
     keil_root = os.environ.get("KEIL_ROOT") or os.environ.get("MDK_ROOT")
@@ -216,7 +217,7 @@ def parse_project(project_path: Path) -> list[KeilTarget]:
         output_name = ""
         output_elem = target_elem.find(".//OutputDirectory")
         if output_elem is not None and output_elem.text:
-            output_dir = output_elem.text.strip().rstrip("\\/")
+            output_dir = output_elem.text.strip()
         oname_elem = target_elem.find(".//OutputName")
         if oname_elem is not None and oname_elem.text:
             output_name = oname_elem.text.strip()
@@ -288,6 +289,21 @@ def resolve_output_dir(project_path: Path, target: KeilTarget) -> Path:
         candidate = project_path.parent / target.output_dir
         return candidate.resolve()
     return project_path.parent.resolve()
+
+
+def target_artifacts(project_path: Path, target: KeilTarget) -> list[Artifact]:
+    """Only consider the selected target's configured name and output directory."""
+    if not target.output_name:
+        return []
+    output = resolve_output_dir(project_path, target) / target.output_name
+    paths = [output] if output.suffix.lower() in ARTIFACT_EXTENSIONS else [
+        output.with_name(output.name + extension) for extension in ARTIFACT_EXTENSIONS
+    ]
+    artifacts = []
+    for path in paths:
+        if path.is_file() and (size := path.stat().st_size) > 0:
+            artifacts.append(Artifact(path, ARTIFACT_EXTENSIONS[path.suffix.lower()], size))
+    return artifacts
 
 
 # ---------------------------------------------------------------------------
@@ -383,20 +399,34 @@ def run_keil_build(
     log_path: Path,
 ) -> KeilBuildOutput:
     flag = "-r" if rebuild else "-b"
+    log_path = log_path.resolve()
     cmd = [uv4_path, flag, str(project_path), "-t", target_name, "-o", str(log_path)]
-    cmd_str = " ".join(cmd)
+    cmd_str = subprocess.list2cmdline(cmd)
     print(f"🔨 构建命令: {cmd_str}")
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".ea-build-", dir=log_path.parent) as log_dir:
+            current_log = Path(log_dir) / "build.log"
+            try:
+                result = subprocess.run(
+                    [*cmd[:-1], str(current_log)], capture_output=True, text=True,
+                    errors="replace", timeout=600,
+                )
+                if not current_log.is_file() or not current_log.stat().st_size:
+                    return KeilBuildOutput(
+                        False, cmd_str, 0, 0, [f"❌ UV4 未生成本次编译日志（返回码 {result.returncode}）"]
+                    )
+                errors, warnings, log_evidence, prog_size, b_time = parse_build_log(current_log)
+            finally:
+                if current_log.is_file():
+                    current_log.replace(log_path)
     except subprocess.TimeoutExpired:
         return KeilBuildOutput(False, cmd_str, 0, 0, ["❌ Keil 编译超时（600 秒）"])
-    except FileNotFoundError:
-        return KeilBuildOutput(False, cmd_str, 0, 0, [f"❌ 未找到 UV4: {uv4_path}"])
+    except OSError as exc:
+        return KeilBuildOutput(False, cmd_str, 0, 0, [f"❌ 无法执行 UV4 或保存编译日志: {exc}"])
 
-    errors, warnings, log_evidence, prog_size, b_time = parse_build_log(log_path)
-
-    if result.returncode <= 1 and errors == 0:
+    if result.returncode in (0, 1) and errors == 0:
         action = "重新编译" if rebuild else "编译"
         warn_note = f"（{warnings} 个警告）" if warnings > 0 else ""
         print(f"✅ {action}成功{warn_note}")
@@ -621,15 +651,6 @@ def main() -> int:
         log_path=log_path,
     )
 
-    # 扫描产物（避免重叠：output_dir 是 project_path.parent 子目录时不重复扫描）
-    output_dir = resolve_output_dir(project_path, selected)
-    artifacts = scan_artifacts(output_dir)
-    if not artifacts:
-        project_dir = project_path.parent.resolve()
-        if output_dir != project_dir and not str(output_dir).startswith(str(project_dir) + os.sep):
-            artifacts = scan_artifacts(project_dir)
-    primary = artifacts[0] if artifacts else None
-
     if not build_out.ok:
         result = BuildResult(
             status="failure",
@@ -649,6 +670,7 @@ def main() -> int:
         print_build_report(result)
         return 1
 
+    artifacts = target_artifacts(project_path, selected)
     if not artifacts:
         result = BuildResult(
             status="success",
@@ -680,7 +702,7 @@ def main() -> int:
         errors=build_out.errors,
         warnings=build_out.warnings,
         artifacts=artifacts,
-        primary_artifact=primary,
+        primary_artifact=artifacts[0],
         evidence=build_out.evidence,
         program_size=build_out.program_size,
         build_time=build_out.build_time,

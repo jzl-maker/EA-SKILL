@@ -1,16 +1,20 @@
 # 回归测试
 
-针对 `tools/` 下工具脚本的回归测试。**不需要硬件、不需要 Logic 2** —— 全部用合成
-数据或假可执行文件驱动，只要有 `py` 就能跑。
+针对 `tools/` 下工具脚本的无硬件回归。测试使用合成数据、工具替身和临时工程。完整套件在 Windows 运行，J-Link 旧用例使用 `.bat` 替身。
 
-依赖上，9 个套件里 8 个是纯标准库；只有 `test_scope.py` 需要 numpy，因为被测的
+依赖上，只有 `test_scope.py` 需要 NumPy，因为被测的
 `scope.py` 本身需要（`waveform.py` 不需要，所以 `test_waveform.py` 仍是纯标准库）。
 
 ## 运行
 
-```bash
-cd tests
-for t in test_*.py; do echo "== $t"; py "$t" || echo "!! $t FAILED"; done
+```powershell
+$env:PYTHONUTF8 = "1"
+$failed = @()
+Get-ChildItem tests/test_*.py | ForEach-Object {
+    python $_.FullName
+    if ($LASTEXITCODE -ne 0) { $failed += $_.Name }
+}
+if ($failed.Count) { throw ("测试失败: " + ($failed -join ", ")) }
 ```
 
 每个脚本自包含，单独跑也行。退出码 0 = 全过，1 = 有用例失败。
@@ -28,8 +32,9 @@ for t in test_*.py; do echo "== $t"; py "$t" || echo "!! $t FAILED"; done
 | `test_drain.py` | `--rtt snapshot` 的 RdOff 写回（缓冲写满导致目标丢日志/锁死那个缺陷） | 13 |
 | `test_fixes.py` | RTT 占用检测阻断、错误归因（地址错 vs 探针被占） | 7 |
 | `test_watermark.py` | `doc_reader` 水印过滤，含**正常文档不被误伤**的反向断言 | 22 |
+| `test_firmware_workflow.py` | 工程识别、只读工具探测、Keil 目标产物和日志、OpenOCD 预览/只校验防误写/校验证据、新增保护区审计 | 11 |
 
-合计 **199 条**，当前全绿。
+合计 **210 条**。
 
 ## 假可执行文件
 

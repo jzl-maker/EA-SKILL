@@ -15,12 +15,12 @@ ESP32 工程先读取 [ESP32 适配流程](../workflows/esp32.md)，识别框架
 
 ## 执行流程
 
-1. **【进入目录】** 定位项目根
+1. **【进入目录】** 按 [平台与工具链](../workflows/platforms.md) 定位项目根和构建入口
 2. **【状态目录】** `get_state_dir()`：已有 `.ea/`/`.em/` → 沿用并合并；否则新建 `.ea/`
 3. **【代码审计 + 上下文构建】** 走 `workflows/context-build.md`：
    - 芯片识别：`system_*.c` / `startup_*.s` → chips.json 学习（复用 `workflows/chip-learning.md` 正则）
    - 外设识别：搜索 `gpio_init`/`usart_init`/`i2c_init` 等关键词
-   - 构建入口：扫描 `*.uvprojx`/`*.uvproj`/`*.ioc`/`sdkconfig`/`platformio.ini`
+   - 构建入口：用工程识别结果及项目配置核对目标、构建入口和生成目录
    - **模块地图**：main / 驱动层 / 应用层 / 中断处理 / printf 重定向 / LED·按键调试接口
    - **既有约定**：编码（GB2312 检测）、命名规范、架构约束
    - **保护区清单**：`startup_*.s`、向量表、`*.sct`/`*.ld`/`*.icf`、`system_*.c`

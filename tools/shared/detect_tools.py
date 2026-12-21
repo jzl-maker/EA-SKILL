@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import argparse
 import io
+import json
 import os
 import shutil
 import sys
@@ -34,6 +36,15 @@ _THIS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_THIS_DIR))
 from tool_config import set_tool_path, list_tools
 
+CLI_TOOLS = {
+    "idf.py": ["idf.py", "idf"],
+    "pio": ["pio", "platformio"],
+    "arduino-cli": ["arduino-cli"],
+    "cmake": ["cmake"],
+    "make": ["make", "gmake"],
+    "iarbuild": ["IarBuild.exe", "iarbuild"],
+}
+
 # ── 探测策略 ──────────────────────────────────────────────
 
 TOOL_CHECKS: dict[str, list[str | Path]] = {
@@ -60,7 +71,6 @@ TOOL_CHECKS: dict[str, list[str | Path]] = {
         # xpack 两层结构: D:/OpenOCD/xpack-openocd-0.12.0-7/bin/openocd.exe
         "D:/OpenOCD*/xpack-openocd-*/bin/openocd.exe",
         "C:/OpenOCD*/xpack-openocd-*/bin/openocd.exe",
-        str(Path.home() / "AppData/Local/xpack-openocd/*/bin/openocd.exe"),
     ],
     "jlink": [
         "JLink.exe",
@@ -83,6 +93,7 @@ ENV_HINTS: dict[str, list[str]] = {
     "openocd": ["OPENOCD_PATH", "OPENOCD_HOME"],
     "jlink": ["JLINK_PATH", "SEGGER_PATH", "JLink_PATH"],
     "logic2": ["LOGIC2_PATH", "SALEAE_PATH"],
+    "idf.py": ["IDF_PATH"],
 }
 
 
@@ -143,13 +154,13 @@ def find_tool(name: str, checks: list[str | Path]) -> str | None:
         # 通配符路径（含 *）
         if "*" in candidate_str:
             from glob import glob
-            matches = sorted(glob(candidate_str))
+            matches = sorted(path for path in glob(candidate_str) if Path(path).is_file())
             if matches:
                 return os.path.normpath(matches[0])
 
         # 精确路径校验
         p = Path(candidate_str)
-        if p.exists():
+        if p.is_file():
             return os.path.normpath(str(p.resolve()))
 
     # 环境变量探测
@@ -167,13 +178,49 @@ def find_tool(name: str, checks: list[str | Path]) -> str | None:
                 }.get(name, name)
                 for exe in env_path.rglob(exe_name):
                     return os.path.normpath(str(exe))
-            elif env_path.exists():
+            elif env_path.is_file():
                 return os.path.normpath(str(env_path))
 
     return None
 
 
+def detect_only(workspace: Path, names: list[str], as_json: bool) -> int:
+    configured = list_tools(workspace)
+    registry = _registry_find() if any(name in TOOL_CHECKS for name in names) else {}
+    available = {}
+    for name in names:
+        info = configured.get(name)
+        if info and Path(info["path"]).is_file():
+            available[name] = info
+            continue
+        path = registry.get(name) or find_tool(name, (TOOL_CHECKS | CLI_TOOLS)[name])
+        available[name] = {"path": path, "source": "detected" if path else None}
+        if info:
+            available[name]["invalid_configured_path"] = info["path"]
+
+    if as_json:
+        print(json.dumps(available, ensure_ascii=False, indent=2))
+    else:
+        for name, info in available.items():
+            print(f"{name}: {info['path'] or '未找到'}")
+            if "invalid_configured_path" in info:
+                print(f"  配置路径已失效: {info['invalid_configured_path']}")
+    return 0 if all(info["path"] for info in available.values()) else 1
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--detect", action="store_true", help="只探测，不写配置")
+    parser.add_argument("--workspace", type=Path, default=Path.cwd())
+    parser.add_argument("--tool", action="append", choices=sorted(TOOL_CHECKS | CLI_TOOLS),
+                        help="只检查指定工具，可多次传入")
+    parser.add_argument("--json", action="store_true", help="只输出 JSON")
+    args = parser.parse_args()
+    if args.detect or args.tool or args.json:
+        return detect_only(args.workspace, args.tool or list(TOOL_CHECKS), args.json)
+    if args.workspace != Path.cwd():
+        parser.error("--workspace 需要搭配 --detect、--tool 或 --json")
+
     print("🔧 EA-SKILL 工具路径自动探测\n")
 
     found_count = 0

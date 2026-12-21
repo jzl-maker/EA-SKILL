@@ -16,7 +16,7 @@
 | `/ea new` | 新功能开发（含需求澄清） | — |
 | `/ea doc` | PDF / Word / Excel 解析 | — |
 | `/ea test` | 生成 unit / board 测试 | — |
-| `/ea build` | Keil 编译（成功后自动接烧录） | — |
+| `/ea build` | 编译选定工具链目标 | — |
 | `/ea flash` | 烧录（OpenOCD / J-Link 双通道） | 探针 |
 | `/ea serial` | 串口监控 | USB 转串口 |
 | `/ea debug` | RTT / 断点 / 内存 / 寄存器 | J-Link 或 ST-Link/DAP |
@@ -38,69 +38,16 @@
 
 ## 安装
 
-### 方式 A：从 GitHub 直装
+按 [README 的客户端安装位置](README.md#安装和使用) 安装。打包时可在仓库内运行 `git archive -o EA-SKILL.zip HEAD`，并将内容解压到目标客户端技能目录中的 `ea-skill` 文件夹。
 
-在 Claude Code 里说：
+在工程内运行 `/ea setup` 检查本次需要的工具。环境检查也可以在命令行单独执行。
 
-```
-帮我安装 https://github.com/jzl-maker/EA-SKILL.git 这个 skill
-```
-
-AI 会克隆仓库、装到技能目录。
-
-### 方式 B：从压缩包安装
-
-**1.** 拿到 `EA-SKILL.zip`。仓库目录下自己打一个：
-
-```bash
-git archive -o EA-SKILL.zip HEAD
+```text
+python "<SKILL>/tools/shared/project_detect.py" --root "<工程路径>"
+python "<SKILL>/tools/shared/detect_tools.py" --detect --tool uv4 --json
 ```
 
-**2.** 在 Claude Code 里说：
-
-```
-帮我安装本地的 D:\EA-SKILL.zip，解压到 ~/.claude/skills/EA-SKILL
-```
-
-（路径按你的客户端换，见下面「装到哪个目录」。）
-
-### 装完都要跑一句初始化
-
-```
-/ea setup
-```
-
-看到 5 步全 ✅ 就成了：
-
-```
-🔧 EA-SKILL 环境初始化
-[1/5] 更新权限配置...   ✅
-[2/5] 探测工具...       ✅
-[3/5] 注册工具路径...   ✅
-[4/5] 检查 OpenOCD...   ✅
-[5/5] 注册 CLAUDE.md 触发器...   ✅
-```
-
-`/ea setup` 干五件事：探测工具路径（OpenOCD / Keil UV4 / J-Link）、缺 OpenOCD 就自动下载、写权限配置、把命令索引写进 `~/.claude/CLAUDE.md`。
-
-> **第 5 步是 `/ea` 生效的关键**——它建立「编译/烧录/串口/RTT/断点/SVD/需求/文档」关键词 → 命令文档的指针表。没这步 AI 不知道「烧录」该去读哪个文件。
-
-### 装到哪个目录
-
-**装到哪都行。** 命令文档里的脚本路径用的是 `<SKILL>` 占位符（指 skill 根目录），AI 执行前会自己换算成真实路径。
-
-| 你的客户端 | 默认技能目录 |
-|-----------|-------------|
-| Claude Code | `~/.claude/skills/` |
-| Cursor | `~/.cursor/skills/`，也兼容读 `~/.claude/skills/` |
-| Trae | `.trae/skills/`（工程内） |
-| 其它 | 该客户端文档里写的技能目录 |
-
-> ⚠️ **只有一件事仍依赖 Claude Code**：`/ea setup` 的第 1 步（写 `~/.claude/settings.json` 权限）和第 5 步（写 `~/.claude/CLAUDE.md` 触发器）是 Claude 的机制。
-> 在别的客户端里，这两步要换成该客户端的等价物——权限用它的黑名单配置，触发器用它的规则文件。
-> **`/ea setup` 的第 2~4 步（探测工具路径）跟客户端无关，照常可用。**
-
----
+具体框架、目标选择、工具路径登记和依赖见 [环境检查](commands/setup.md) 与 [平台与工具链](workflows/platforms.md)。
 
 ## 5 分钟上手
 
@@ -124,7 +71,7 @@ git archive -o EA-SKILL.zip HEAD
 /ea build
 ```
 
-编译成功后它**自动接着烧录、再抓串口日志**。你只管看板子。
+构建完成后可以请求烧录和抓取串口日志；用 `/ea verify s<N>` 记录开发步骤的验证证据。
 
 ### ✅ 到这你就上手了
 
@@ -160,8 +107,8 @@ git archive -o EA-SKILL.zip HEAD
 
 | 我要… | 命令 | 也可以直接说 |
 |-------|------|-------------|
-| 编译（**成功后自动接烧录**） | `/ea build` | 编译一下 |
-| 只编译不烧录 | `/ea build` | 编译，先别烧 |
+| 编译 | `/ea build` | 编译一下 |
+| 编译并烧录 | `/ea build` 和 `/ea flash` | 编译并烧录到指定板卡 |
 | 强制全量重编 | `/ea build` | 全量重编 |
 | 烧录 | `/ea flash` | 烧到板子上 |
 | 先看看探针在不在 | `/ea flash` | 看看探针连上没 |
@@ -207,7 +154,7 @@ git archive -o EA-SKILL.zip HEAD
 
 ### 通用
 
-**任何命令加 `--dry-run` 都只打印计划、不真跑。**
+查看工具的 `--help` 确认是否提供 `--dry-run`，例如逻辑分析仪和示波器工具。
 
 `--json` 给 AI 读（`svd` / `la` / `scope` / `size` / `map` / `doc` 支持）——你在终端里手跑别加，人类可读输出更友好。
 
@@ -218,11 +165,8 @@ git archive -o EA-SKILL.zip HEAD
 **1. `/ea xxx` 是口令，不是命令。**
 见开头「20 个命令」下的说明。记住一点就够：**说人话一样管用**。
 
-**2. AI 有 6 条红线，但只有一条是硬拦。**
-保护区禁改（`startup_*.s` / 链接脚本 / `system_*.c`）、老工程只做增量、改动必给 diff、动手前先读 context、Keil 的 `.c`/`.h` 是 GB2312、**AI 只提议 commit 不 push**。
-
-> Claude Code 里 `rm` / `sudo` / `git push` 被 `~/.claude/settings.json` **硬拦**；
-> **换到 Cursor / Trae / Copilot 就没有这层了**，得在那个客户端里自己配黑名单。
+**2. 保护工程基线。**
+保护区改动需明确审批。老工程保留原编码并增量修改，交付时提供差异。使用 `/ea verify` 时，构建产生的保护区差异也要在烧录前核查。
 
 **3. J-Link 一次只能一个进程连。**
 `JLinkRTTViewer` / `JLinkRTTLogger` / `JLinkGDBServerCL` / Keil 调试会话都会独占探针。
@@ -249,7 +193,7 @@ Keil 没重新链接就不输出 `Program Size:`，字段缺席不代表编译�
 
 | 现象 | 解决 |
 |------|------|
-| 敲 `/ea xxx` 没反应 | 重跑 `/ea setup`，确认第 5 步 ✅ |
+| 输入 `/ea xxx` 未触发 | 用自然语言或客户端原生入口调用，确认技能出现在客户端技能列表 |
 | AI 说要先初始化 | 缺 `.ea/`，跑 `/ea init` 或 `/ea si .` |
 | AI 说已初始化但读不到状态 | 你在子目录里，切到工程根 |
 
@@ -258,7 +202,7 @@ Keil 没重新链接就不输出 `Program Size:`，字段缺席不代表编译�
 | 现象 | 解决 |
 |------|------|
 | `python` 命令不可用 | 用 `py`（Windows 启动器，`python` 可能是 Store 假别名） |
-| 找不到 OpenOCD / J-Link / UV4 | 重跑 `/ea setup` 注册路径 |
+| 找不到 OpenOCD / J-Link / UV4 | 用 `/ea setup` 检查路径；需要登记时用 `tool_config.py set` |
 | 中文输出乱码 | 命令行直跑加 `PYTHONIOENCODING=utf-8` |
 | 某工程要用专用工具路径 | 在工作区放 `.ea_skill.json`，覆盖全局 `%APPDATA%/ea_skill/config.json`<br>`py tools/shared/tool_config.py list` 查当前配置 |
 
@@ -292,8 +236,8 @@ Keil 没重新链接就不输出 `Program Size:`，字段缺席不代表编译�
 
 | 你要用的功能 | 需要什么 |
 |-------------|---------|
-| `/ea build` `/ea size` `/ea map` | Keil MDK |
-| `/ea flash`（ST-Link/DAP）、免断点调试 | OpenOCD（`/ea setup` 可自动下载） |
+| `/ea build` `/ea size` `/ea map` | 当前工程的工具链和匹配的产物 |
+| `/ea flash`（ST-Link/DAP）、免断点调试 | 与当前探针和芯片匹配的 OpenOCD |
 | `/ea flash`（J-Link）、`/ea debug` | J-Link + SEGGER 驱动。**不需要 OpenOCD** |
 | `/ea doc` 解析 PDF | `py -m pip install pdfplumber`（**DOCX / XLSX 零依赖**） |
 | `/ea la` | Saleae Logic 2 软件 + `py -m pip install logic2-automation` |
@@ -307,26 +251,14 @@ Keil 没重新链接就不输出 `Program Size:`，字段缺席不代表编译�
 
 ## 已验证状态
 
-**已实机验证**：烧录（ST-Link / J-Link 原生）、示波器抓取测量（Rigol DS1074Z / DS2302A / DS100 CSV）、SVD 寄存器地图（N32G4FR）、回归测试 199 条全绿。
+**已实机验证**：烧录（ST-Link / J-Link 原生）、示波器抓取测量（Rigol DS1074Z / DS2302A / DS100 CSV）、SVD 寄存器地图（N32G4FR）。
 
 **待验证**：`/ea debug` OpenOCD 免断点通道。
 
-**跑回归测试**（不需要任何硬件）：
-
-```bash
-cd tests && for t in test_*.py; do py "$t" || echo "!! $t FAILED"; done
-```
+在 [测试说明](tests/README.md) 中查看无硬件回归的运行方式。
 
 ---
 
 ## 开发
 
-源码在 `tools/<name>/scripts/*.py` + `commands/<cmd>.md`。
-
-```bash
-# 改完部署到技能目录
-cp -r EA-SKILL/. ~/.claude/skills/EA-SKILL/
-diff -rq EA-SKILL ~/.claude/skills/EA-SKILL    # 验证一致
-```
-
-**新增命令流程**：写脚本 → 写 `commands/<cmd>.md` → 更新 `SKILL.md` 命令表 → 更新 `templates/claude-md-snippet.md` → 部署 → 重跑 `/ea setup`。
+命令入口在 [SKILL.md](SKILL.md)，工具实现位于 `tools/`。更新后重新加载客户端技能并核对安装目录里的版本。
